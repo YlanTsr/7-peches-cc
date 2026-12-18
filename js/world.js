@@ -326,7 +326,7 @@ export function createWorld(canvas, hooks = {}) {
     c.globalAlpha = 0.25; c.fillText(text, x + 2, y + 2);
     c.globalAlpha = 1; c.fillText(text, x, y);
   }
-  function drawBoard({ solved = 0, final = false, stars = 0, maxStars = 21 } = {}) {
+  function drawBoard({ solved = 0, final = false, winner = '' } = {}) {
     const c = boardCanvas.getContext('2d'), w = 2048, h = 768;
     const g = c.createLinearGradient(0, 0, w, h);
     g.addColorStop(0, '#2f5747'); g.addColorStop(1, '#264638');
@@ -342,13 +342,15 @@ export function createWorld(canvas, hooks = {}) {
       chalk(c, 'Les compléments circonstanciels', w / 2, 270, 150);
       c.strokeStyle = 'rgba(255,255,255,0.7)'; c.lineWidth = 6;
       c.beginPath(); c.moveTo(380, 360); c.quadraticCurveTo(w / 2, 375, w - 380, 352); c.stroke();
-      chalk(c, 'Où ?', 560, 470, 110, '#86efac');
-      chalk(c, 'Quand ?', w / 2, 470, 110, '#93c5fd');
-      chalk(c, 'Comment ?', w - 520, 470, 110, '#fcd34d');
-      chalk(c, `Péchés vaincus : ${solved} / 7`, w / 2, 640, 80, 'rgba(255,255,255,0.9)');
+      chalk(c, 'Où ?', 560, 445, 96, '#86efac');
+      chalk(c, 'Quand ?', w / 2, 445, 96, '#93c5fd');
+      chalk(c, 'Comment ?', w - 540, 445, 96, '#fcd34d');
+      chalk(c, 'Pourquoi ?', 760, 550, 96, '#c4b5fd');
+      chalk(c, 'Dans quel but ?', w - 720, 550, 96, '#f9a8d4');
+      chalk(c, `Péchés vaincus : ${solved} / 7`, w / 2, 680, 72, 'rgba(255,255,255,0.9)');
     } else {
-      chalk(c, 'Classe libérée !', w / 2, 330, 210, '#fde68a');
-      chalk(c, `★ ${stars} / ${maxStars}`, w / 2, 560, 130, '#ffffff');
+      chalk(c, 'Classe libérée !', w / 2, 320, 210, '#fde68a');
+      if (winner) chalk(c, `Bravo ${winner} !`, w / 2, 560, winner.length > 26 ? 80 : 120, '#ffffff');
     }
     boardTex.needsUpdate = true;
   }
@@ -366,14 +368,15 @@ export function createWorld(canvas, hooks = {}) {
     c.fillStyle = 'rgba(255,255,255,0.18)';
     for (let i = 0; i < 8; i++) { c.beginPath(); c.arc(rand(0, w), rand(0, h), rand(20, 70), 0, TAU); c.fill(); }
     c.fillStyle = '#ffffff'; c.textAlign = 'center'; c.textBaseline = 'middle';
-    c.font = `800 ${word.length > 6 ? 78 : 104}px "Baloo 2", "Segoe UI", sans-serif`;
+    let fs = 104;
+    c.font = `800 ${fs}px "Baloo 2", "Segoe UI", sans-serif`;
+    while (c.measureText(word).width > w * 0.9 && fs > 30) { fs -= 4; c.font = `800 ${fs}px "Baloo 2", "Segoe UI", sans-serif`; }
     c.fillText(word, w / 2, h * 0.42);
     c.font = `600 52px "Baloo 2", "Segoe UI", sans-serif`;
     c.fillText(sub, w / 2, h * 0.7);
   };
-  poster(back, 1.05, 1.3, 1.6, 2.35, typePoster('Où ?', 'lieu', '#10b981'));
-  poster(back, 1.05, 1.3, 0.3, 2.35, typePoster('Quand ?', 'temps', '#3b82f6'));
-  poster(back, 1.05, 1.3, -1.0, 2.35, typePoster('Comment ?', 'manière', '#f59e0b'));
+  [['Où ?', 'lieu', '#10b981'], ['Quand ?', 'temps', '#3b82f6'], ['Comment ?', 'manière', '#f59e0b'], ['Pourquoi ?', 'cause', '#8b5cf6'], ['Dans quel but ?', 'but', '#ec4899']]
+    .forEach(([w, n, col], i) => poster(back, 0.95, 1.2, 2.3 - i * 1.1, 2.35, typePoster(w, n, col)));
   // cork board
   box(2.7, 1.5, 0.05, std('#c08a52', { roughness: 1 }), 5.0, 2.3, 0.03, back);
   box(2.82, 1.62, 0.03, std('#7c5634'), 5.0, 2.3, 0.01, back);
@@ -758,26 +761,38 @@ export function createWorld(canvas, hooks = {}) {
     const greenEye = std('#16a34a', { emissive: '#22c55e', emissiveIntensity: 0.8 });
     kid.eyes.children.forEach((e, i) => { if (i % 2 === 0) e.material = greenEye; });
     kid.head.rotation.y = 0.85;
-    const sneaker = new THREE.Group(); const np = seat(2, 0, 1);
-    sneaker.position.set(np.x - 0.15, 0.86, np.z - 0.75); scene.add(sneaker);
-    const pedestal = cyl(0.17, 0.17, 0.05, std('#111827'), np.x - 0.15, 0.81, np.z - 0.75, scene, 20);
-    const sole = box(0.32, 0.05, 0.13, std('#ffffff'), 0, 0, 0, sneaker);
-    const body = add(new THREE.Mesh(new THREE.CapsuleGeometry(0.07, 0.18, 6, 12), gold), sneaker);
-    body.rotation.z = Math.PI / 2; body.position.set(0.02, 0.07, 0); body.scale.set(1, 1, 0.9);
-    const ankle = cyl(0.065, 0.07, 0.12, gold, -0.09, 0.11, 0, sneaker, 14);
-    const sneakLight = new THREE.PointLight('#fde047', 2.5, 1.6, 2);
-    sneakLight.position.set(np.x - 0.15, 1.2, np.z - 0.75); scene.add(sneakLight);
+    // trousse neuve et brillante du voisin
+    const trousse = new THREE.Group(); const np = seat(2, 0, 1);
+    trousse.position.set(np.x - 0.15, 0.845, np.z - 0.72); scene.add(trousse);
+    const holo = std('#d946ef', { metalness: 0.55, roughness: 0.22, emissive: '#a21caf', emissiveIntensity: 0.3 });
+    const pouch = add(new THREE.Mesh(new THREE.CapsuleGeometry(0.075, 0.26, 8, 16), holo), trousse);
+    pouch.rotation.z = Math.PI / 2; pouch.scale.set(0.75, 1, 1);
+    const zip = box(0.36, 0.012, 0.014, gold, 0, 0.056, 0, trousse);
+    const pull = box(0.03, 0.012, 0.05, gold, 0.17, 0.058, 0.02, trousse);
+    const pencilCols = ['#ef4444', '#3b82f6', '#22c55e', '#facc15'];
+    pencilCols.forEach((col, i) => {
+      const pc = new THREE.Group();
+      pc.position.set(0.2, 0.02, -0.04 + i * 0.027);
+      pc.rotation.z = -1.05 - i * 0.08; pc.rotation.x = (i - 1.5) * 0.12;
+      trousse.add(pc);
+      cyl(0.012, 0.012, 0.2, std(col, { roughness: 0.5 }), 0, 0.1, 0, pc, 8);
+      const tip = add(new THREE.Mesh(new THREE.ConeGeometry(0.012, 0.035, 8), std('#f5d0a9')), pc);
+      tip.position.y = 0.217;
+      sph(0.005, std(col), 0, 0.233, 0, pc, 6);
+    });
+    const trousseLight = new THREE.PointLight('#fde047', 2.5, 1.6, 2);
+    trousseLight.position.set(np.x - 0.15, 1.2, np.z - 0.75); scene.add(trousseLight);
     s.update = (dt, t) => {
-      sneaker.rotation.y += dt * 0.9;
+      trousse.rotation.y = Math.sin(t * 0.6) * 0.5; trousse.position.y = 0.845 + Math.abs(Math.sin(t * 1.2)) * (s.solved ? 0 : 0.03);
       if (!s.solved) {
         kid.head.rotation.y = 0.85 + Math.sin(t * 1.3) * 0.06;
         s.aura.scale.setScalar(2.3 + Math.sin(t * 3) * 0.2);
         s.timer -= dt;
-        if (s.timer <= 0) { s.timer = 0.45; spawn(T.sparkle, sneaker.position.clone().add(V3(rand(-0.2, 0.2), rand(0.05, 0.3), rand(-0.2, 0.2))), { life: 0.8, s0: 0.06, s1: 0.16 }); }
+        if (s.timer <= 0) { s.timer = 0.45; spawn(T.sparkle, trousse.position.clone().add(V3(rand(-0.2, 0.2), rand(0.05, 0.3), rand(-0.2, 0.2))), { life: 0.8, s0: 0.06, s1: 0.16 }); }
       }
     };
     s.solve = async () => {
-      await tween(0.6, (e) => { kid.head.rotation.y = lerp(0.85, 0, e); sneakLight.intensity = 2.5 * (1 - e); }, ease.back);
+      await tween(0.6, (e) => { kid.head.rotation.y = lerp(0.85, 0, e); trousseLight.intensity = 2.5 * (1 - e); }, ease.back);
       kid.eyes.children.forEach((e, i) => { if (i % 2 === 0) e.material = black; });
     };
   }
@@ -926,11 +941,14 @@ export function createWorld(canvas, hooks = {}) {
   const VIEWS = {
     class: { pos: V3(6.4, 3.95, -6.25), target: V3(-1.0, 0.35, 1.9) },
     board: { pos: V3(0, 2.0, -1.2), target: V3(0, 1.55, -6.5) },
+    final: { pos: V3(6.6, 3.7, 6.2), target: V3(-1.2, 1.6, -6.5) },
   };
   const cam = { pos: VIEWS.board.pos.clone(), target: VIEWS.board.target.clone() };
   let shift = 0;
   const mouse = { x: 0, y: 0, sx: 0, sy: 0 };
   let parallax = 1;
+  let speed = 1;
+  let party = false;
 
   function flyTo(pos, target, dur = 1.4) {
     const p0 = cam.pos.clone(), t0 = cam.target.clone();
@@ -993,7 +1011,7 @@ export function createWorld(canvas, hooks = {}) {
 
     for (let i = tweens.length - 1; i >= 0; i--) {
       const tw = tweens[i];
-      tw.t += Math.min(rawDt, 0.25);
+      tw.t += Math.min(rawDt, 0.25) * speed;
       const k = Math.min(1, tw.t / tw.dur);
       tw.fn(tw.e(k));
       if (k >= 1) { tweens.splice(i, 1); tw.res(); }
@@ -1008,6 +1026,11 @@ export function createWorld(canvas, hooks = {}) {
       s.ring.scale.setScalar(1 + 0.06 * Math.sin(t * 3) + 0.15 * s.hover);
       s.aura.material.opacity = alive * (0.26 + 0.25 * s.hover) + (s.flash || 0);
       if (s.flash) s.flash = Math.max(0, s.flash - dt * 1.5);
+    }
+    if (party) {
+      const all = [...extras, ...Object.values(sins).map((s) => s.kid)];
+      all.forEach((k, i) => { k.g.position.y = Math.abs(Math.sin(t * 5 + i * 1.3)) * 0.18; });
+      if (Math.random() < dt * 6) { const k = pick(all); spawn(T.star, worldPos(k.head).add(V3(0, 0.4, 0)), { vel: V3(rand(-0.5, 0.5), 1.2, 0), life: 1.2, s0: 0.12, s1: 0.3, gravity: 1 }); }
     }
     extras.forEach((k) => { k.head.rotation.y = Math.sin(t * 0.5 + k.ph) * 0.3; k.head.rotation.x = Math.sin(t * 0.7 + k.ph) * 0.05; });
 
@@ -1074,6 +1097,8 @@ export function createWorld(canvas, hooks = {}) {
     },
     toClass(dur = 1.6) { parallax = 1; return flyTo(VIEWS.class.pos, VIEWS.class.target, dur); },
     toBoard(dur = 1.6) { parallax = 0.4; return flyTo(VIEWS.board.pos, VIEWS.board.target, dur); },
+    toFinal(dur = 2.4) { parallax = 0.3; party = true; return flyTo(VIEWS.final.pos, VIEWS.final.target, dur); },
+    setSpeed(v) { speed = v; },
     toSin(id, dur = 1.2) { parallax = 0.25; const v = sinView(sins[id]); return flyTo(v.pos, v.target, dur); },
     setShift(px, dur = 0.7) { const s0 = shift; return tween(dur, (e) => { shift = lerp(s0, px, e); }); },
     react(id, good) {

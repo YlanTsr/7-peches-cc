@@ -1,21 +1,36 @@
 import { createWorld } from './world.js';
-import { SINS, TYPES, MECHS, parseGroups, parseOpt } from './data.js';
+import { SINS, TYPES, TYPE_KEYS, MECHS, TEAM_COLORS, parseGroups, parseOpt } from './data.js';
 import { sfx } from './audio.js';
 
 const $ = (s, el = document) => el.querySelector(s);
+const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const h = (tag, cls, txt) => { const e = document.createElement(tag); if (cls) e.className = cls; if (txt != null) e.textContent = txt; return e; };
 const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const shuffle = (a) => { a = [...a]; for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
+const LET = 'ABCDEFGH';
 const byId = Object.fromEntries(SINS.map((s) => [s.id, s]));
+const SAVE = 'cc7p-v2';
 
-const state = { phase: 'title', open: null, idx: 0, errors: 0, best: {}, busy: false };
+const state = {
+  phase: 'title', open: null, idx: 0, busy: false,
+  teams: [], scores: [], solved: [],
+  q: null, answers: [], corrected: false, chests: {},
+};
 const body = document.body;
 const panel = $('#panel');
 const pBody = $('.p-body');
 const pFb = $('.p-fb');
 const pBtn = $('.p-btn');
 const pCons = $('.p-consigne');
+
+// ---------- Sauvegarde ----------
+function save() {
+  try { localStorage.setItem(SAVE, JSON.stringify({ teams: state.teams, scores: state.scores, solved: state.solved })); } catch (e) { /* stockage indisponible */ }
+}
+function loadSave() {
+  try { const d = JSON.parse(localStorage.getItem(SAVE)); return d && d.teams && d.teams.length ? d : null; } catch (e) { return null; }
+}
+const total = (i) => Object.values(state.scores[i] || {}).reduce((a, b) => a + b, 0);
 
 // ---------- Monde 3D ----------
 const labels = {};
@@ -24,7 +39,6 @@ const world = createWorld($('#scene'), {
   onHover: (id) => Object.entries(labels).forEach(([k, el]) => el.classList.toggle('hover', k === id)),
   onFrame: placeLabels,
 });
-
 function placeLabels() {
   for (const s of SINS) {
     const el = labels[s.id];
@@ -41,7 +55,7 @@ for (const s of SINS) {
   const b = h('button', 'badge');
   b.style.setProperty('--c', s.color);
   b.title = s.name;
-  b.innerHTML = `<span class="e">${s.emoji}</span><span class="st"></span>`;
+  b.innerHTML = `<span class="e">${s.emoji}</span>`;
   b.onclick = () => openSin(s.id);
   $('.badges').append(b);
   badges[s.id] = b;
@@ -57,26 +71,118 @@ for (const s of SINS) {
   e.style.animationDelay = `${SINS.indexOf(s) * 0.18}s`;
   $('.t-emojis').append(e);
 }
-
 function refreshHud() {
   for (const s of SINS) {
-    const st = state.best[s.id];
-    badges[s.id].classList.toggle('done', !!st);
+    const done = state.solved.includes(s.id);
+    badges[s.id].classList.toggle('done', done);
     badges[s.id].classList.toggle('active', state.open === s.id);
-    $('.st', badges[s.id]).textContent = st ? '★'.repeat(st) : '';
-    if (st) { labels[s.id].classList.add('done'); $('.n', labels[s.id]).textContent = '✓'; }
+    labels[s.id].classList.toggle('done', done);
+    $('.n', labels[s.id]).textContent = done ? '✓' : s.name;
   }
 }
 
-// ---------- Boutons ----------
-$('#start').onclick = async () => {
-  sfx.whoosh();
+// ---------- Écran titre : groupes ----------
+const setupList = $('.setup-list');
+function addTeamInput(name = '') {
+  const n = setupList.children.length;
+  if (n >= TEAM_COLORS.length) return;
+  const row = h('div', 'setup-team');
+  row.innerHTML = '<span class="dot"></span><input maxlength="22" spellcheck="false"><button class="rm" title="Retirer">×</button>';
+  const inp = $('input', row);
+  inp.value = name || `Groupe ${n + 1}`;
+  inp.addEventListener('focus', () => inp.select());
+  $('.rm', row).onclick = () => { if (setupList.children.length > 1) { row.remove(); recolor(); } };
+  setupList.append(row);
+  recolor();
+}
+function recolor() {
+  [...setupList.children].forEach((r, i) => r.style.setProperty('--tc', TEAM_COLORS[i]));
+  $('#add-team').hidden = setupList.children.length >= TEAM_COLORS.length;
+}
+for (let i = 0; i < 5; i++) addTeamInput();
+$('#add-team').onclick = () => { sfx.click(); addTeamInput(); const inp = setupList.lastChild && $('input', setupList.lastChild); if (inp) inp.focus(); };
+
+const saved = loadSave();
+if (saved && (saved.solved.length || saved.scores.some((s) => Object.keys(s).length))) {
+  $('.resume').hidden = false;
+  $('.setup').hidden = true;
+  $('#resume-info').textContent = `${saved.teams.map((t) => t.name).join(' · ')}  |  ${saved.solved.length} / 7 péchés vaincus`;
+}
+$('#resume').onclick = async () => {
+  state.teams = saved.teams; state.scores = saved.scores; state.solved = [];
+  renderTeams();
   body.classList.remove('title');
+  world.setSpeed(40);
+  for (const id of saved.solved) { await world.solve(id); state.solved.push(id); }
+  world.setSpeed(1);
+  world.drawBoard({ solved: state.solved.length });
+  refreshHud();
+  if (state.solved.length === SINS.length) return finale();
+  enterClass();
+};
+$('#new-game').onclick = () => { sfx.click(); $('.resume').hidden = true; $('.setup').hidden = false; };
+$('#start').onclick = () => {
+  const names = $$('input', setupList).map((i, k) => i.value.trim() || `Groupe ${k + 1}`);
+  state.teams = names.map((name, i) => ({ name, color: TEAM_COLORS[i] }));
+  state.scores = names.map(() => ({}));
+  state.solved = [];
+  save();
+  renderTeams();
+  body.classList.remove('title');
+  enterClass();
+};
+async function enterClass() {
+  sfx.whoosh();
   await world.toClass(2.2);
   state.phase = 'class';
   body.classList.add('inclass');
   world.interactive = true;
-};
+}
+
+// ---------- Barre des groupes ----------
+const bar = $('#teams');
+function renderTeams() {
+  bar.replaceChildren();
+  bar.style.setProperty('--n', state.teams.length);
+  state.teams.forEach((t, i) => {
+    const c = h('div', 'team');
+    c.style.setProperty('--tc', t.color);
+    c.innerHTML = `<div class="t-top"><span class="tn"></span><span class="ts">${total(i)}</span></div><div class="ta"></div><span class="plus">+1</span>`;
+    $('.tn', c).textContent = t.name;
+    bar.append(c);
+  });
+  body.classList.add('has-teams');
+  new ResizeObserver(() => document.documentElement.style.setProperty('--barh', `${bar.offsetHeight}px`)).observe(bar);
+}
+function updateScores() {
+  $$('.team', bar).forEach((c, i) => {
+    const el = $('.ts', c);
+    const v = String(total(i));
+    if (el.textContent !== v) { el.textContent = v; el.classList.remove('bump'); void el.offsetWidth; el.classList.add('bump'); }
+  });
+}
+function setAnswerKeys(keys, multi) {
+  state.answers = state.teams.map(() => new Set());
+  $$('.team', bar).forEach((c, i) => {
+    c.classList.remove('ok', 'bad');
+    const ta = $('.ta', c);
+    ta.replaceChildren();
+    for (const k of keys) {
+      const b = h('button', 'ans', k);
+      b.onclick = () => {
+        if (state.corrected) return;
+        sfx.select();
+        const a = state.answers[i];
+        if (a.has(k)) a.delete(k);
+        else { if (!multi) a.clear(); a.add(k); }
+        $$('.ans', ta).forEach((x) => x.classList.toggle('on', a.has(x.textContent)));
+      };
+      ta.append(b);
+    }
+  });
+}
+
+// ---------- Boutons ----------
 $('#b-help').onclick = () => { sfx.click(); $('#help').classList.add('open'); };
 $('#help').onclick = () => $('#help').classList.remove('open');
 $('#b-sound').onclick = (e) => { e.currentTarget.textContent = sfx.toggle() ? '🔇' : '🔊'; };
@@ -85,8 +191,9 @@ $('#b-full').onclick = () => {
   else document.documentElement.requestFullscreen().catch(() => {});
 };
 $('.p-close').onclick = () => closePanel();
-$('#again').onclick = () => location.reload();
+$('#again').onclick = () => { try { localStorage.removeItem(SAVE); } catch (e) { /* rien */ } location.reload(); };
 window.addEventListener('keydown', (e) => {
+  if (e.target.tagName === 'INPUT') { if (e.key === 'Enter') $('#start').click(); return; }
   if (e.key === 'Escape') {
     if ($('#help').classList.contains('open')) $('#help').classList.remove('open');
     else if (state.open && !state.busy) closePanel();
@@ -105,10 +212,12 @@ function feedback(text = '', kind = '') {
 }
 
 async function openSin(id) {
-  if (state.phase !== 'class' || state.open || state.busy || state.best[id]) return;
+  if (state.phase !== 'class' || state.open || state.busy || state.solved.includes(id)) return;
   const s = byId[id];
   sfx.whoosh();
-  state.open = id; state.idx = 0; state.errors = 0;
+  state.open = id; state.idx = 0; state.chests = {};
+  state.scores.forEach((sc) => { sc[id] = 0; });
+  updateScores();
   world.interactive = false;
   body.classList.add('focus');
   refreshHud();
@@ -135,54 +244,70 @@ function closePanel() {
 
 function renderQ() {
   const s = byId[state.open];
-  const dots = $('.p-dots');
-  dots.replaceChildren(...s.items.map((_, i) => h('span', 'dot' + (i < state.idx ? ' done' : i === state.idx ? ' cur' : ''))));
+  $('.p-dots').replaceChildren(...s.items.map((_, i) => h('span', 'dot' + (i < state.idx ? ' done' : i === state.idx ? ' cur' : ''))));
   pBody.replaceChildren();
   pBody.classList.remove('enter'); void pBody.offsetWidth; pBody.classList.add('enter');
   feedback();
   setBtn(null);
+  body.classList.remove('answering');
   if (state.idx >= s.items.length) return renderDone(s);
   pCons.textContent = MECHS[s.mech].consigne;
-  GAMES[s.mech](s.items[state.idx], s);
+  state.corrected = false;
+  state.q = GAMES[s.mech](s.items[state.idx], s);
+  setAnswerKeys(state.q.keys, state.q.multi);
+  body.classList.add('answering');
+  setBtn('Corriger ✓', correct);
 }
 
-function next() { sfx.click(); state.idx++; renderQ(); }
-
-function win(msg = '✓ Bravo !') {
-  sfx.ok();
-  feedback(msg, 'ok');
-  world.react(state.open, true);
+async function correct() {
+  if (state.corrected) return;
+  state.corrected = true;
+  setBtn(null);
+  const q = state.q;
+  const good = new Set(q.correct);
+  let nOk = 0;
+  $$('.team', bar).forEach((c, i) => {
+    const a = state.answers[i];
+    const ok = a.size === good.size && [...a].every((x) => good.has(x));
+    if (ok) { nOk++; state.scores[i][state.open] = (state.scores[i][state.open] || 0) + 1; }
+    c.classList.add(ok ? 'ok' : 'bad');
+    $$('.ans', c).forEach((b) => b.classList.toggle('right', good.has(b.textContent)));
+  });
+  if (nOk) sfx.ok(); else sfx.bad();
+  updateScores();
+  save();
+  world.react(state.open, nOk > 0);
+  await q.reveal();
+  feedback(q.msg, 'ok');
   const last = state.idx === byId[state.open].items.length - 1;
   setBtn(last ? 'Terminer ✓' : 'Suivant →', next);
 }
-function fail(msg, allowNext = false) {
-  state.errors++;
-  sfx.bad();
-  feedback(msg, 'bad');
-  world.react(state.open, false);
-  pBody.classList.remove('shake'); void pBody.offsetWidth; pBody.classList.add('shake');
-  if (allowNext) {
-    const last = state.idx === byId[state.open].items.length - 1;
-    setBtn(last ? 'Terminer ✓' : 'Suivant →', next);
-  }
-}
+function next() { sfx.click(); state.idx++; renderQ(); }
 
 function renderDone(s) {
-  const stars = state.errors === 0 ? 3 : state.errors <= 2 ? 2 : 1;
   pCons.textContent = '';
+  $$('.team', bar).forEach((c) => c.classList.remove('ok', 'bad'));
   const d = h('div', 'done');
-  d.innerHTML = `<div class="big">${s.emoji}</div><h3>${s.name} ${s.id === 'orgueil' ? 'est vaincu' : 'est vaincue'} !</h3>
-    <div class="stars">${[1, 2, 3].map((i) => `<span class="${i <= stars ? 'on' : ''}" style="animation-delay:${0.3 + i * 0.2}s">★</span>`).join('')}</div>`;
+  d.innerHTML = `<div class="big">${s.emoji}</div><h3>${s.name} ${s.id === 'orgueil' ? 'est vaincu' : 'est vaincue'} !</h3><div class="sinpts"></div>`;
+  state.teams.forEach((t, i) => {
+    const p = h('div', 'sp');
+    p.style.setProperty('--tc', t.color);
+    p.style.animationDelay = `${0.3 + i * 0.12}s`;
+    p.innerHTML = `<span></span><b>+${state.scores[i][s.id] || 0}</b>`;
+    $('span', p).textContent = t.name;
+    $('.sinpts', d).append(p);
+  });
   pBody.append(d);
   sfx.win();
   confetti(90, [s.color, '#fde047', '#ffffff']);
-  setBtn('Libérer la classe ✨', () => liberate(s.id, stars));
+  setBtn('Libérer la classe ✨', () => liberate(s.id));
 }
 
-async function liberate(id, stars) {
+async function liberate(id) {
   setBtn(null);
   state.busy = true;
-  state.best[id] = Math.max(stars, state.best[id] || 0);
+  if (!state.solved.includes(id)) state.solved.push(id);
+  save();
   panel.classList.remove('open');
   world.setShift(0, 0.6);
   await sleep(450);
@@ -191,11 +316,10 @@ async function liberate(id, stars) {
   sfx.ok();
   state.open = null;
   refreshHud();
-  const n = Object.keys(state.best).length;
-  world.drawBoard({ solved: n });
+  world.drawBoard({ solved: state.solved.length });
   await sleep(900);
   body.classList.remove('focus');
-  if (n === SINS.length) return finale();
+  if (state.solved.length === SINS.length) return finale();
   await world.toClass(1.4);
   state.busy = false;
   world.interactive = true;
@@ -203,19 +327,39 @@ async function liberate(id, stars) {
 
 async function finale() {
   state.phase = 'final';
-  body.classList.remove('inclass');
+  body.classList.remove('inclass', 'focus');
   body.classList.add('final');
-  const total = Object.values(state.best).reduce((a, b) => a + b, 0);
-  world.drawBoard({ final: true, stars: total, maxStars: SINS.length * 3 });
-  $('#final .score').textContent = `★ ${total} / ${SINS.length * 3}`;
-  await world.toBoard(2.4);
+  const ranked = state.teams.map((t, i) => ({ ...t, i, tot: total(i) })).sort((a, b) => b.tot - a.tot);
+  const best = ranked[0].tot;
+  const winners = ranked.filter((r) => r.tot === best).map((r) => r.name);
+  world.drawBoard({ final: true, winner: winners.join(' et ') });
+
+  const tb = $('#recap tbody');
+  tb.replaceChildren();
+  let rank = 0, prev = null;
+  ranked.forEach((r, k) => {
+    if (r.tot !== prev) { rank = k + 1; prev = r.tot; }
+    const tr = h('tr');
+    tr.style.setProperty('--tc', r.color);
+    tr.style.animationDelay = `${1.2 + k * 0.15}s`;
+    const medal = ['🥇', '🥈', '🥉'][rank - 1] || rank;
+    tr.innerHTML = `<td class="rk">${medal}</td><td class="nm"><span></span></td>${SINS.map((s) => `<td>${state.scores[r.i][s.id] || 0}</td>`).join('')}<td class="tot">${r.tot}</td>`;
+    $('.nm span', tr).textContent = r.name;
+    tb.append(tr);
+  });
+  $('#recap thead tr').innerHTML = `<th></th><th></th>${SINS.map((s) => `<th>${s.emoji}</th>`).join('')}<th>Total</th>`;
+
+  world.toFinal(2.4);
+  await sleep(600);
+  world.setShift($('#recap').offsetWidth / 2 + 12, 1.2);
+  await sleep(1800);
   sfx.fanfare();
   confetti(260, ['#ef4444', '#f59e0b', '#22c55e', '#3b82f6', '#a855f7', '#ec4899', '#fde047']);
   setTimeout(() => confetti(160, ['#fde047', '#ffffff', '#f59e0b']), 1400);
 }
 
 // ---------- Phrase ----------
-function sentence(groups, { clickable = () => false, onClick } = {}) {
+function sentence(groups, { letters = {}, clickable = () => false, onClick } = {}) {
   const wrap = h('div', 'sentence');
   groups.forEach((g, i) => {
     if (g.gap) {
@@ -224,6 +368,7 @@ function sentence(groups, { clickable = () => false, onClick } = {}) {
       const can = clickable(g, i);
       const el = h(can ? 'button' : 'span', 'chip');
       el.dataset.k = g.k;
+      if (letters[g.k]) el.dataset.letter = letters[g.k];
       if (g.slot) {
         el.classList.add('slot');
         if (g.fill) el.classList.add('filled');
@@ -240,10 +385,10 @@ function sentence(groups, { clickable = () => false, onClick } = {}) {
   return wrap;
 }
 const chipOf = (root, k) => root.querySelector(`[data-k="${k}"]`);
-function markType(el, cc) {
+function markType(el, cc, withQ = true) {
   el.classList.remove('sel', 'target', 'bad');
   el.style.setProperty('--tc', TYPES[cc].c);
-  el.dataset.tag = `${TYPES[cc].q} → ${TYPES[cc].n}`;
+  el.dataset.tag = withQ ? `${TYPES[cc].q} → ${TYPES[cc].n}` : `CC de ${TYPES[cc].n}`;
   el.classList.add('ok');
 }
 function flip(root, change) {
@@ -259,47 +404,33 @@ function flip(root, change) {
     el.animate([{ transform: `translate(${dx}px, ${dy}px)` }, { transform: 'none' }], { duration: 650, easing: 'cubic-bezier(.2,.9,.25,1.1)' });
   });
 }
+const lettersFor = (groups, skipFirst = false) => {
+  const map = {}; const keys = []; const byLetter = {};
+  groups.forEach((g, i) => { if (skipFirst && i === 0) return; const L = LET[keys.length]; map[g.k] = L; keys.push(L); byLetter[L] = g; });
+  return { map, keys, byLetter };
+};
 
 // ---------- Mini-jeux ----------
+// Chaque jeu affiche la question et renvoie { keys, correct, multi, reveal, msg }.
 const GAMES = {
   // Paresse : repérer tous les CC
   repere(item) {
     const groups = parseGroups(item.s);
-    const sel = new Set();
-    let done = false;
-    const sen = sentence(groups, {
-      clickable: () => true,
-      onClick: (g, i, el) => {
-        if (done) return;
-        sfx.select();
-        if (sel.has(g.k)) sel.delete(g.k); else sel.add(g.k);
-        el.classList.toggle('sel', sel.has(g.k));
-      },
-    });
+    const L = lettersFor(groups);
+    const sen = sentence(groups, { letters: L.map });
     pBody.append(sen);
-    setBtn('Valider', () => {
-      if (done) return;
-      if (!sel.size) { feedback('Clique d’abord sur un groupe.', 'bad'); return; }
-      const wrong = [...sel].filter((k) => !groups[k].cc);
-      const missing = groups.filter((g) => g.cc && !sel.has(g.k));
-      if (!wrong.length && !missing.length) {
-        done = true;
-        groups.forEach((g) => { if (g.cc) markType(chipOf(sen, g.k), g.cc); });
-        win('✓ Bravo !');
-      } else if (wrong.length) {
-        wrong.forEach((k) => {
-          const el = chipOf(sen, k);
-          el.classList.add('bad');
-          setTimeout(() => { el.classList.remove('bad', 'sel'); sel.delete(k); }, 1100);
-        });
-        fail(wrong.length > 1 ? '✗ Ces groupes ne sont pas des CC.' : '✗ Ce groupe n’est pas un CC.');
-      } else {
-        fail(`✗ Il manque ${missing.length > 1 ? 'des CC' : 'un CC'} !`);
-      }
-    });
+    const ccs = groups.filter((g) => g.cc);
+    return {
+      keys: L.keys, multi: true,
+      correct: ccs.map((g) => L.map[g.k]),
+      msg: `✓ ${ccs.length} CC : ${ccs.map((g) => L.map[g.k]).join(' + ')}`,
+      async reveal() {
+        groups.forEach((g) => { const el = chipOf(sen, g.k); if (g.cc) markType(el, g.cc); else el.classList.add('dim'); });
+      },
+    };
   },
 
-  // Gourmandise : Où ? Quand ? Comment ?
+  // Gourmandise : Où ? Quand ? Comment ? Pourquoi ? Dans quel but ?
   type(item) {
     const groups = parseGroups(item.s);
     const tg = groups.find((g) => g.target);
@@ -307,91 +438,105 @@ const GAMES = {
     pBody.append(sen);
     const tel = chipOf(sen, tg.k);
     tel.classList.add('target');
-    let done = false;
     const row = h('div', 'tbtns');
-    for (const key of ['L', 'T', 'M']) {
+    TYPE_KEYS.forEach((key, i) => {
       const T = TYPES[key];
-      const b = h('button', 'tbtn');
+      const b = h('div', 'tbtn');
       b.style.setProperty('--tc', T.c);
-      b.innerHTML = `<b>${T.q}</b><span>${T.n}</span>`;
-      b.onclick = () => {
-        if (done || b.classList.contains('bad')) return;
-        if (key === tg.cc) {
-          done = true;
-          b.classList.add('ok');
-          markType(tel, key);
-          win(`✓ ${T.q} → CC de ${T.n}`);
-        } else {
-          b.classList.add('bad');
-          fail('✗ Essaie encore.');
-        }
-      };
+      b.innerHTML = `<i class="lt">${LET[i]}</i><b>${T.q}</b><span>${T.n}</span>`;
       row.append(b);
-    }
+    });
     pBody.append(row);
+    const ci = TYPE_KEYS.indexOf(tg.cc);
+    const T = TYPES[tg.cc];
+    return {
+      keys: TYPE_KEYS.map((_, i) => LET[i]), multi: false, correct: [LET[ci]],
+      msg: `✓ ${LET[ci]} : ${T.q} → CC de ${T.n}`,
+      async reveal() {
+        [...row.children].forEach((b, i) => b.classList.add(i === ci ? 'ok' : 'dim'));
+        markType(tel, tg.cc);
+      },
+    };
   },
 
   // Colère : test de suppression
   supprime(item) {
     const groups = parseGroups(item.s);
-    let done = false, busy = false;
+    const L = lettersFor(groups);
+    const cc = groups.find((g) => g.cc);
     const holder = h('div');
     pBody.append(holder);
+    let explore = false, busy = false;
+    const rest = groups.filter((x) => x.k !== cc.k);
     const draw = (gs, cls = '') => {
-      const sen = sentence(gs, { clickable: () => !cls, onClick });
+      const sen = sentence(gs, { letters: explore ? {} : L.map, clickable: () => explore && !cls, onClick });
       if (cls) sen.classList.add(cls);
       holder.replaceChildren(sen);
     };
     async function onClick(g, i, el) {
-      if (done || busy) return;
+      if (busy) return;
       busy = true;
       sfx.click();
       el.classList.add('strike');
-      await sleep(500);
-      if (g.cc) {
-        done = true;
-        flip(holder, () => draw(groups.filter((x) => x.k !== g.k), 'good'));
-        win('✓ La phrase reste correcte : c’est un CC.');
-      } else {
-        flip(holder, () => draw(groups.map((x) => (x.k === g.k ? { gap: true, k: 'gap' } : x)), 'broken'));
-        fail('✗ La phrase ne tient plus : ce n’est pas un CC.');
-        await sleep(1900);
-        busy = false;
-        flip(holder, () => draw(groups));
-      }
+      await sleep(450);
+      flip(holder, () => draw(rest.map((x) => (x.k === g.k ? { gap: true, k: 'gap' } : x)), 'broken'));
+      sfx.bad();
+      await sleep(1600);
+      flip(holder, () => { draw(rest); holder.firstChild.classList.add('good'); });
+      busy = false;
     }
     draw(groups);
+    return {
+      keys: L.keys, multi: false, correct: [L.map[cc.k]],
+      msg: `✓ ${L.map[cc.k]} : la phrase reste correcte, c’est un CC.`,
+      async reveal() {
+        chipOf(holder, cc.k).classList.add('strike');
+        await sleep(500);
+        explore = true;
+        flip(holder, () => draw(rest));
+        holder.firstChild.classList.add('good');
+      },
+    };
   },
 
   // Envie : test du déplacement
   deplace(item) {
     const groups = parseGroups(item.s);
-    let done = false, busy = false;
+    const L = lettersFor(groups, true);
+    const cc = groups.find((g) => g.cc);
     const holder = h('div');
     pBody.append(holder);
+    let explore = false, busy = false;
+    const good = [{ ...cc, moved: true }, ...groups.filter((x) => x.k !== cc.k)];
     const draw = (gs, cls = '') => {
-      const sen = sentence(gs, { clickable: (g, i) => !cls && i > 0, onClick });
+      const sen = sentence(gs, { letters: explore ? {} : L.map, clickable: (g, i) => explore && !cls && i > 0 && !g.cc, onClick });
       if (cls) sen.classList.add(cls);
       holder.replaceChildren(sen);
     };
     async function onClick(g) {
-      if (done || busy) return;
+      if (busy) return;
       busy = true;
       sfx.whoosh();
-      const moved = [{ ...g, moved: true }, ...groups.filter((x) => x.k !== g.k)];
-      flip(holder, () => draw(moved, g.cc ? 'good' : 'broken'));
-      await sleep(650);
-      if (g.cc) {
-        done = true;
-        win('✓ Il se déplace : c’est un CC.');
-      } else {
-        fail('✗ La phrase ne tient plus : ce n’est pas un CC.');
-        await sleep(1800);
-        busy = false;
-        flip(holder, () => draw(groups));
-      }
+      const bad = [{ ...g, moved: true }, ...groups.filter((x) => x.k !== g.k)];
+      flip(holder, () => draw(bad, 'broken'));
+      await sleep(400);
+      sfx.bad();
+      await sleep(1500);
+      flip(holder, () => draw(good));
+      holder.firstChild.classList.add('good');
+      busy = false;
     }
     draw(groups);
+    return {
+      keys: L.keys, multi: false, correct: [L.map[cc.k]],
+      msg: `✓ ${L.map[cc.k]} : il se déplace, c’est un CC.`,
+      async reveal() {
+        sfx.whoosh();
+        explore = true;
+        flip(holder, () => draw(good));
+        holder.firstChild.classList.add('good');
+      },
+    };
   },
 
   // Orgueil : compléter avec le bon CC
@@ -399,170 +544,103 @@ const GAMES = {
     const groups = parseGroups(item.s);
     const slot = groups.find((g) => g.slot);
     const T = TYPES[item.ask];
-    pCons.innerHTML = `Complète avec un <b style="color:${T.c}">CC de ${T.n}</b> <span class="q-pill" style="--tc:${T.c}">${T.q}</span>`;
+    pCons.innerHTML = `Complète avec un <b style="color:${T.c}">complément circonstanciel de ${T.n}</b>`;
     const holder = h('div');
     holder.style.setProperty('--tc', T.c);
     pBody.append(holder);
     const draw = () => holder.replaceChildren(sentence(groups));
     draw();
-    let done = false;
-    const opts = h('div', 'opts');
-    for (const o of shuffle(item.opts.map(parseOpt))) {
-      const b = h('button', 'opt', o.t);
-      b.onclick = async () => {
-        if (done || b.classList.contains('bad')) return;
-        slot.fill = o.t;
+    const opts = item.opts.map(parseOpt);
+    const row = h('div', 'opts');
+    opts.forEach((o, i) => {
+      const b = h('div', 'opt');
+      b.innerHTML = `<i class="lt">${LET[i]}</i><span></span>`;
+      $('span', b).textContent = o.t;
+      row.append(b);
+    });
+    pBody.append(row);
+    const ci = opts.findIndex((o) => o.cc === item.ask);
+    return {
+      keys: opts.map((_, i) => LET[i]), multi: false, correct: [LET[ci]],
+      msg: `✓ ${LET[ci]} : « ${opts[ci].t} »`,
+      async reveal() {
+        slot.fill = opts[ci].t;
         draw();
-        const sl = holder.querySelector('.slot');
-        if (o.cc === item.ask) {
-          done = true;
-          b.classList.add('ok');
-          markType(sl, o.cc);
-          win('✓ Bravo !');
-        } else {
-          const OT = TYPES[o.cc];
-          sl.classList.add('bad');
-          b.classList.add('bad');
+        markType(holder.querySelector('.slot'), item.ask, false);
+        [...row.children].forEach((b, i) => {
+          const OT = TYPES[opts[i].cc];
           b.style.setProperty('--tc', OT.c);
-          b.append(h('span', 'lbl', OT.n));
-          fail(`✗ « ${o.t} » répond à ${OT.q} → CC de ${OT.n}`);
-          await sleep(1200);
-          if (!done) { slot.fill = null; draw(); }
-        }
-      };
-      opts.append(b);
-    }
-    pBody.append(opts);
+          b.classList.add(i === ci ? 'ok' : 'dim');
+          b.append(h('span', 'lbl', `CC de ${OT.n}`));
+        });
+      },
+    };
   },
 
-  // Avarice : ranger les pièces
+  // Avarice : ranger la pièce dans le bon coffre
   tri(item) {
-    const coins = shuffle(item.coins.map(parseOpt));
-    let left = coins.length;
-    let selected = null;
-    const pile = h('div', 'pile');
+    const groups = parseGroups(item.s);
+    const tg = groups.find((g) => g.target);
+    const sen = sentence(groups);
+    pBody.append(sen);
+    const coin = chipOf(sen, tg.k);
+    coin.classList.add('coin');
     const chests = h('div', 'chests');
-    const chestEls = {};
-    for (const key of ['L', 'T', 'M']) {
+    TYPE_KEYS.forEach((key, i) => {
       const T = TYPES[key];
       const c = h('div', 'chest');
       c.style.setProperty('--tc', T.c);
-      c.innerHTML = `<div class="lid"></div><div class="box"><b>${T.q}</b><span class="nm">${T.n}</span><div class="count"></div></div>`;
-      c.onclick = () => { if (selected) drop(selected, key); };
+      c.innerHTML = `<i class="lt">${LET[i]}</i><div class="lid"></div><div class="box"><small>CC de</small><b>${T.n}</b><div class="count"></div></div>`;
+      for (let n = 0; n < (state.chests[key] || 0); n++) $('.count', c).append(h('i'));
       chests.append(c);
-      chestEls[key] = c;
-    }
-    const chestAt = (x, y) => {
-      for (const [k, c] of Object.entries(chestEls)) {
-        const r = c.getBoundingClientRect();
-        if (x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) return k;
-      }
-      return null;
-    };
-    const unselect = () => { if (selected) selected.classList.remove('sel'); selected = null; };
-
-    function drop(coin, key) {
-      const o = coin._o;
-      const chest = chestEls[key];
-      unselect();
-      if (o.cc === key) {
-        sfx.coin();
+    });
+    pBody.append(chests);
+    const ci = TYPE_KEYS.indexOf(tg.cc);
+    return {
+      keys: TYPE_KEYS.map((_, i) => LET[i]), multi: false, correct: [LET[ci]],
+      msg: `✓ ${LET[ci]} : complément circonstanciel de ${TYPES[tg.cc].n}`,
+      async reveal() {
+        const chest = chests.children[ci];
         const r = coin.getBoundingClientRect();
-        const cr = chest.querySelector('.box').getBoundingClientRect();
+        const cr = $('.box', chest).getBoundingClientRect();
         const fly = coin.cloneNode(true);
         fly.classList.add('flying');
-        fly.style.left = `${r.left}px`; fly.style.top = `${r.top}px`; fly.style.width = `${r.width}px`; fly.style.transform = 'none';
+        Object.assign(fly.style, { left: `${r.left}px`, top: `${r.top}px`, width: `${r.width}px`, height: `${r.height}px`, fontSize: getComputedStyle(coin).fontSize });
         document.body.append(fly);
-        coin.classList.add('gone');
-        coin.style.transform = '';
+        coin.classList.add('ghost');
+        sfx.coin();
         const dx = cr.left + cr.width / 2 - (r.left + r.width / 2);
         const dy = cr.top + cr.height / 2 - (r.top + r.height / 2);
-        fly.animate([
+        await fly.animate([
           { transform: 'translate(0,0) scale(1)', opacity: 1 },
-          { transform: `translate(${dx * 0.6}px, ${dy * 0.6 - 60}px) scale(.8)`, opacity: 1, offset: 0.55 },
-          { transform: `translate(${dx}px, ${dy}px) scale(.2)`, opacity: 0 },
-        ], { duration: 520, easing: 'ease-in' }).onfinish = () => {
-          fly.remove();
-          chest.querySelector('.count').append(h('i'));
-          chest.classList.remove('bump'); void chest.offsetWidth; chest.classList.add('bump');
-        };
-        world.react(state.open, true);
-        left--;
-        if (left === 0) setTimeout(() => win('✓ Tous les coffres sont remplis !'), 550);
-      } else {
-        coin.style.transform = '';
-        coin.classList.add('bad');
-        chest.classList.remove('no'); void chest.offsetWidth; chest.classList.add('no');
-        setTimeout(() => coin.classList.remove('bad'), 700);
-        fail('✗ Mauvais coffre.');
-      }
-    }
-
-    for (const o of coins) {
-      const coin = h('div', 'coin', o.t);
-      coin._o = o;
-      coin.addEventListener('pointerdown', (e) => {
-        if (coin.classList.contains('gone')) return;
-        e.preventDefault();
-        coin.setPointerCapture(e.pointerId);
-        const sx = e.clientX, sy = e.clientY;
-        let dragging = false;
-        const move = (ev) => {
-          const dx = ev.clientX - sx, dy = ev.clientY - sy;
-          if (!dragging && Math.hypot(dx, dy) > 8) { dragging = true; unselect(); coin.classList.add('drag'); }
-          if (dragging) {
-            coin.style.transform = `translate(${dx}px, ${dy}px) rotate(${dx * 0.03}deg) scale(1.08)`;
-            const k = chestAt(ev.clientX, ev.clientY);
-            Object.entries(chestEls).forEach(([kk, c]) => c.classList.toggle('hot', kk === k));
-          }
-        };
-        const up = (ev) => {
-          coin.removeEventListener('pointermove', move);
-          coin.removeEventListener('pointerup', up);
-          coin.removeEventListener('pointercancel', up);
-          Object.values(chestEls).forEach((c) => c.classList.remove('hot'));
-          if (dragging) {
-            coin.classList.remove('drag');
-            const k = chestAt(ev.clientX, ev.clientY);
-            if (k) drop(coin, k); else coin.style.transform = '';
-          } else {
-            sfx.select();
-            if (selected === coin) unselect();
-            else { unselect(); selected = coin; coin.classList.add('sel'); }
-          }
-        };
-        coin.addEventListener('pointermove', move);
-        coin.addEventListener('pointerup', up);
-        coin.addEventListener('pointercancel', up);
-      });
-      pile.append(coin);
-    }
-    pBody.append(pile, chests);
+          { transform: `translate(${dx * 0.5}px, ${dy * 0.5 - 80}px) scale(.85) rotate(-10deg)`, opacity: 1, offset: 0.5 },
+          { transform: `translate(${dx}px, ${dy}px) scale(.2) rotate(20deg)`, opacity: 0 },
+        ], { duration: 750, easing: 'ease-in' }).finished;
+        fly.remove();
+        state.chests[tg.cc] = (state.chests[tg.cc] || 0) + 1;
+        $('.count', chest).append(h('i'));
+        [...chests.children].forEach((c, i) => c.classList.add(i === ci ? 'win' : 'dim'));
+      },
+    };
   },
 
   // Luxure : vrai ou faux
   vraifaux(item) {
-    pCons.textContent = 'Vrai ou faux ?';
     const card = h('div', 'vf-card', item.q);
     const row = h('div', 'vf-btns');
-    const bV = h('button', 'vf v', 'VRAI');
-    const bF = h('button', 'vf f', 'FAUX');
-    let answered = false;
-    const answer = (ans, btn) => {
-      if (answered) return;
-      answered = true;
-      const ok = ans === item.a;
-      const good = item.a ? bV : bF;
-      good.classList.add('ok');
-      (item.a ? bF : bV).classList.add('dim');
-      card.classList.add(ok ? 'ok' : 'bad');
-      const msg = (item.a ? 'VRAI' : 'FAUX') + (item.note ? ` · ${item.note}` : '');
-      if (ok) win(`✓ ${msg}`); else fail(`✗ ${msg}`, true);
-    };
-    bV.onclick = () => answer(true, bV);
-    bF.onclick = () => answer(false, bF);
+    const bV = h('div', 'vf v', 'VRAI');
+    const bF = h('div', 'vf f', 'FAUX');
     row.append(bV, bF);
     pBody.append(card, row);
+    return {
+      keys: ['V', 'F'], multi: false, correct: [item.a ? 'V' : 'F'],
+      msg: `✓ ${item.a ? 'VRAI' : 'FAUX'}${item.note ? ` · ${item.note}` : ''}`,
+      async reveal() {
+        (item.a ? bV : bF).classList.add('ok');
+        (item.a ? bF : bV).classList.add('dim');
+        card.classList.add('ok');
+      },
+    };
   },
 };
 
